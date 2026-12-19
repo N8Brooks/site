@@ -4,7 +4,7 @@ WORKDIR /workspace/web
 
 COPY web/package.json web/package-lock.json ./
 
-RUN npm install
+RUN npm ci
 
 COPY web/index.html ./
 COPY web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json ./
@@ -14,7 +14,7 @@ COPY web/public ./public
 
 RUN npm run build
 
-FROM golang:1.26.2 AS server-builder
+FROM golang:1.26.12 AS server-builder
 
 WORKDIR /workspace
 
