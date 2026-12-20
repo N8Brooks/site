@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+git diff --cached --check
+# Read the index so an unstaged fix cannot mask a broken commit.
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.go' |
+while IFS= read -r -d '' file; do
+  case "$file" in */proto/gen/*) continue ;; esac
+  if ! git show ":$file" | gofmt | cmp -s - <(git show ":$file"); then
+    echo "Format and re-stage $file" >&2
+    exit 1
+  fi
+done

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+major=$(cat .nvmrc)
+if [[ $(node -p 'process.versions.node.split(".")[0]') != "$major" ]]; then
+  # Use the requested runtime for npm and its subprocesses without changing global Node.
+  if [[ -n ${VERIFY_NODE_RETRY:-} ]]; then
+    echo "Use Node $major (see .nvmrc)" >&2
+    exit 1
+  fi
+  echo "Using Node $major through npm exec"
+  VERIFY_NODE_RETRY=1 exec npm exec --yes --package="node@$major" -- ./scripts/verify-web
+fi
+cd ./web
+npm ci --no-audit
+npm audit --audit-level=high
+npm run lint
+npm run build

@@ -12,20 +12,14 @@ Requirements:
 Commands:
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
 ## Verification
 
-```sh
-npm run lint
-npm run build
-go test ./cmd/server ./internal/...
-GOCACHE=/tmp/go-build GOMODCACHE=/tmp/gomodcache go build -o /tmp/site ./cmd/server
-```
-
-The Go server expects `dist/` to exist, so run `npm run build` before Go build or test commands.
+Run `make web` from the repository root. It builds the embedded assets
+before testing Go. See [all checks](../README.md#verification-and-delivery).
 
 ## Container
 

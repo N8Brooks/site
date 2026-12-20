@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+image=${1:?image required}
+IFS=, read -ra platforms <<< "${2:?platforms required}"
+if [[ "$image" == *@sha256:* ]]; then
+  source_args=(-e TRIVY_USERNAME -e TRIVY_PASSWORD)
+  source_type=remote
+else
+  source_args=(-v /var/run/docker.sock:/var/run/docker.sock)
+  source_type=docker
+fi
+for platform in "${platforms[@]}"; do
+  docker run --rm "${source_args[@]}" -v trivy-cache:/root/.cache \
+    ghcr.io/aquasecurity/trivy:0.77.0 image --image-src "$source_type" \
+    --platform "$platform" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
+done

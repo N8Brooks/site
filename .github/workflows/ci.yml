@@ -1,54 +1,107 @@
 name: ci
-
 on:
   pull_request:
+  merge_group:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  frontend:
+  verify:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install dependencies
-        run: npm ci
-      - name: Lint
-        run: npm run lint
-      - name: Build
-        run: npm run build
-
-  server:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install frontend dependencies
-        run: npm ci
-      - name: Build frontend assets
-        run: npm run build
-      - uses: actions/setup-go@v6
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check whitespace against the base of the merge
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: git diff --check HEAD^1 HEAD
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: web/go.mod
-      - name: Test server
-        run: go test ./cmd/server ./internal/...
-      - name: Build server
-        run: GOCACHE=/tmp/go-build GOMODCACHE=/tmp/gomodcache go build -o /tmp/site ./cmd/server
+          cache-dependency-path: web/go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make verify
+      - name: Ensure verification left tracked files unchanged
+        run: git diff --exit-code HEAD
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [web]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          load: true
+          tags: local/${{ matrix.service }}:ci
+      - name: Scan local image
+        run: ./scripts/scan-image local/${{ matrix.service }}:ci linux/amd64
+
+  # One stable check for branch protection, even when the matrix changes.
+  required:
+    if: always()
+    needs: [verify, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.verify.result }}" = success && test "${{ needs.images.result }}" = success
+
+  stage-web:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: required
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      service: web
+      platforms: linux/amd64,linux/arm64
+
+  promote:
+    needs: [stage-web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: production-tags
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote only the scanned digests for the current main commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WEB: ${{ needs.stage-web.outputs.image }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded release"
+            exit 0
+          fi
+          for image in "$WEB"; do
+            [[ "$image" =~ ^ghcr.io/[^@]+@sha256:[a-f0-9]{64}$ ]]
+            docker buildx imagetools create --prefer-index=false --tag "${image%@*}:main" "$image"
+          done
