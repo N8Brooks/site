@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/../${1:?module directory required}"
+# Match the Docker builds. Workspace replacements can hide missing requirements.
+export GOWORK=off
+packages=(./...)
+if [[ $1 == web ]]; then
+  # npm dependencies can contain unrelated Go packages.
+  packages=(. ./cmd/... ./internal/...)
+fi
+echo "Checking $1 with $(go version)"
+unformatted=$(find . \( -name node_modules -o -name dist -o -path './proto/gen' \) -prune -o -type f -name '*.go' -exec gofmt -l {} +)
+if [[ -n $unformatted ]]; then
+  printf 'Run gofmt on these files in %s\n%s\n' "$1" "$unformatted" >&2
+  exit 1
+fi
+go mod tidy -diff
+go mod verify
+go vet -mod=readonly "${packages[@]}"
+go test -mod=readonly -race -count=1 "${packages[@]}"
+if [[ -n ${2:-} ]]; then
+  CGO_ENABLED=0 go build -mod=readonly -trimpath -o /dev/null "$2"
+fi
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 "${packages[@]}"
